@@ -3,7 +3,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
-import { Alert, Platform, Text } from 'react-native';
+import { Alert, Platform, Text, View } from 'react-native';
 import { z } from 'zod';
 import Decimal from 'decimal.js-light';
 
@@ -35,16 +35,24 @@ function parseLocalDate(value: string): Date {
 }
 
 export function TransactionFormScreen() {
-  const params = useLocalSearchParams<{ transactionId?: string; kind?: 'expense' | 'income' }>();
+  const params = useLocalSearchParams<{ transactionId?: string; kind?: 'expense' | 'income' | 'goal' }>();
   const { data } = useBootstrap();
   const { household, space } = useFinanceContext();
   const setSelectedHouseholdId = usePreferencesStore((state) => state.setSelectedHouseholdId);
-  const [kind, setKind] = useState<'expense' | 'income'>('expense');
+  const [kind, setKind] = useState<'expense' | 'income' | 'goal_contribution'>(params.kind === 'goal' ? 'goal_contribution' : 'expense');
+  const [selectedGoalId, setSelectedGoalId] = useState('');
   const [visibility, setVisibility] = useState<'personal' | 'shared'>('personal');
   const [showDate, setShowDate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const transaction = data?.transactions.find((item) => item.id === params.transactionId);
+  const availableGoals = useMemo(() => data?.goals.filter((goal) => transaction?.linkedGoalId
+    ? goal.id === transaction.linkedGoalId
+    : space === 'personal'
+      ? goal.scope === 'personal' && goal.ownerId === data.user.id
+      : goal.scope === 'household' && goal.householdId === household?.id) ?? [],
+  [data, household, space, transaction?.linkedGoalId]);
+  const selectedGoal = availableGoals.find((goal) => goal.id === selectedGoalId) ?? availableGoals[0];
   const form = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues: {
@@ -57,10 +65,10 @@ export function TransactionFormScreen() {
   });
   useEffect(() => {
     if (!transaction) {
-      setVisibility(space === 'household' && household ? 'shared' : 'personal');
-      setKind(params.kind === 'income' ? 'income' : 'expense');
+      setKind(params.kind === 'income' ? 'income' : params.kind === 'goal' ? 'goal_contribution' : 'expense');
       return;
     }
+    setKind(transaction.kind === 'income' ? 'income' : transaction.kind === 'goal_contribution' ? 'goal_contribution' : 'expense');
     if (transaction.householdId) setSelectedHouseholdId(transaction.householdId);
     form.reset({
       title: transaction.title,
@@ -69,9 +77,23 @@ export function TransactionFormScreen() {
       occurredOn: transaction.occurredOn,
       note: transaction.note ?? '',
     });
-    setVisibility(transaction.visibility);
-    setKind(transaction.kind === 'income' ? 'income' : 'expense');
-  }, [form.reset, household, params.kind, setSelectedHouseholdId, space, transaction]);
+  }, [form.reset, params.kind, setSelectedHouseholdId, transaction]);
+
+  useEffect(() => {
+    setVisibility(transaction?.visibility ?? (space === 'household' && household ? 'shared' : 'personal'));
+  }, [household, space, transaction]);
+  useEffect(() => {
+    if (!availableGoals.length || (kind !== 'goal_contribution' && !transaction?.linkedGoalId)) return;
+    setSelectedGoalId((current) => availableGoals.some((goal) => goal.id === current)
+      ? current
+      : transaction?.linkedGoalId ?? availableGoals[0].id);
+  }, [availableGoals, kind, transaction?.linkedGoalId]);
+  useEffect(() => {
+    if (kind === 'goal_contribution' && selectedGoal) {
+      form.setValue('title', selectedGoal.title, { shouldValidate: true });
+      form.setValue('category', 'Goal contribution', { shouldValidate: true });
+    }
+  }, [form.setValue, kind, selectedGoal]);
 
   const categoryOptions = useMemo(() => {
     if (!data) return kind === 'income' ? incomeCategories : expenseCategories;
@@ -89,24 +111,37 @@ export function TransactionFormScreen() {
   };
 
   const submit = form.handleSubmit(async (values) => {
+    const goalContribution = !transaction && kind === 'goal_contribution'
+      || transaction?.kind === 'goal_contribution';
+    if (goalContribution && !selectedGoal) {
+      setMessage('Create a savings goal before adding a contribution.');
+      return;
+    }
     setBusy(true);
     setMessage('');
     try {
-      const txKind: TransactionKind = transaction?.kind ?? kind;
-      const shared = visibility === 'shared' && Boolean(household);
+      const txKind: TransactionKind = selectedGoal && goalContribution
+        ? 'goal_contribution'
+        : transaction?.kind ?? kind as TransactionKind;
+      const shared = selectedGoal && goalContribution
+        ? selectedGoal.scope === 'household'
+        : visibility === 'shared' && Boolean(household);
       const draft: Omit<Transaction, 'id' | 'payerId' | 'payerName'> = {
-        ...(transaction?.householdId ? { householdId: transaction.householdId } : {}),
+        ...(selectedGoal?.householdId && goalContribution
+          ? { householdId: selectedGoal.householdId }
+          : transaction?.householdId ? { householdId: transaction.householdId } : {}),
         monthKey: values.occurredOn.slice(0, 7),
         occurredOn: values.occurredOn,
-        title: values.title.trim(),
-        category: values.category,
+        title: goalContribution && selectedGoal ? selectedGoal.title : values.title.trim(),
+        category: goalContribution ? 'Goal contribution' : values.category,
         kind: txKind,
         visibility: shared ? 'shared' : 'personal',
         amount: new Decimal(values.amount).toDecimalPlaces(2).toNumber(),
         ...(values.note.trim() ? { note: values.note.trim() } : {}),
-        ...(transaction?.linkedGoalId ? { linkedGoalId: transaction.linkedGoalId } : {}),
+        ...(goalContribution && selectedGoal ? { linkedGoalId: selectedGoal.id } : {}),
+        ...(transaction?.linkedGoalId && !goalContribution ? { linkedGoalId: transaction.linkedGoalId } : {}),
         ...(transaction?.linkedContributionId ? { linkedContributionId: transaction.linkedContributionId } : {}),
-        ...(shared && household ? { householdId: household.id } : {}),
+        ...(shared && household && !selectedGoal?.householdId ? { householdId: household.id } : {}),
       };
       const next = transaction
         ? await updateTransaction(transaction.id, draft)
@@ -122,36 +157,79 @@ export function TransactionFormScreen() {
   });
 
   const selectedKind = transaction?.kind ?? kind;
+  const goalContribution = selectedKind === 'goal_contribution';
   const selectedDate = form.watch('occurredOn');
-  const currency = getCurrency(data, household, (transaction?.visibility ?? visibility) === 'shared' ? 'household' : 'personal');
+  const goalHousehold = selectedGoal?.householdId
+    ? data.households.find((item) => item.id === selectedGoal.householdId) ?? null
+    : null;
+  const currency = goalContribution && selectedGoal
+    ? getCurrency(data, goalHousehold, selectedGoal.scope)
+    : getCurrency(data, household, (transaction?.visibility ?? visibility) === 'shared' ? 'household' : 'personal');
 
   return (
     <Screen>
       <PageHeader title={transaction ? 'Edit transaction' : 'Add a transaction'} subtitle="Keep your family’s money story accurate." />
       {!transaction ? (
         <ChoiceChips value={kind} onChange={(value) => {
-          const nextKind = value as 'expense' | 'income';
+          const nextKind = value as 'expense' | 'income' | 'goal_contribution';
           setKind(nextKind);
-          form.setValue('category', nextKind === 'income' ? incomeCategories[0] : expenseCategories[0]);
-        }} options={[{ label: 'Expense', value: 'expense' }, { label: 'Income', value: 'income' }]} />
+          if (nextKind !== 'goal_contribution') {
+            if (kind === 'goal_contribution') form.setValue('title', '');
+            form.setValue('category', nextKind === 'income' ? incomeCategories[0] : expenseCategories[0]);
+          }
+        }} options={[
+          { label: 'Expense', value: 'expense' },
+          { label: 'Income', value: 'income' },
+          { label: 'Goals', value: 'goal_contribution' },
+        ]} />
       ) : (
         <Card><AppText variant="label">Transaction type</AppText><AppText variant="title">{transaction.kind.replace('_', ' ')}</AppText></Card>
       )}
+      {goalContribution ? (
+        <Card>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm }}>
+            <AppText variant="title">Goal</AppText>
+            <Button
+              label="Create a goal"
+              variant="ghost"
+              onPress={() => router.push('/(tabs)/goals?create=1')}
+            />
+          </View>
+          {availableGoals.length ? (
+            <ChoiceChips
+              value={selectedGoal?.id ?? ''}
+              onChange={setSelectedGoalId}
+              options={availableGoals.map((goal) => ({
+                label: `${goal.title}${goal.scope === 'household' ? ' · Family' : ''}`,
+                value: goal.id,
+              }))}
+            />
+          ) : (
+            <AppText variant="muted">Create a savings goal before recording a contribution.</AppText>
+          )}
+        </Card>
+      ) : null}
       <Card>
-        <Controller control={form.control} name="title" render={({ field }) => (
-          <Field label="Name" value={field.value} onChangeText={field.onChange} placeholder={selectedKind === 'income' ? 'e.g. Monthly salary' : 'e.g. Grocery shopping'} />
-        )} />
-        {form.formState.errors.title?.message ? <Feedback message={form.formState.errors.title.message} /> : null}
+        {!goalContribution ? (
+          <Controller control={form.control} name="title" render={({ field }) => (
+            <Field label="Name" value={field.value} onChangeText={field.onChange} placeholder={selectedKind === 'income' ? 'e.g. Monthly salary' : 'e.g. Grocery shopping'} />
+          )} />
+        ) : null}
+        {!goalContribution && form.formState.errors.title?.message ? <Feedback message={form.formState.errors.title.message} /> : null}
         <Controller control={form.control} name="amount" render={({ field }) => (
           <Field label={`Amount (${currency})`} value={field.value} onChangeText={field.onChange} placeholder="0.00" keyboardType="decimal-pad" />
         )} />
         {form.formState.errors.amount?.message ? <Feedback message={form.formState.errors.amount.message} /> : null}
-        <Text style={{ color: colors.textMuted, fontWeight: '600' }}>Category</Text>
-        <ChoiceChips
-          value={form.watch('category')}
-          onChange={(value) => form.setValue('category', value, { shouldValidate: true })}
-          options={categoryOptions.map((item) => ({ label: item, value: item }))}
-        />
+        {!goalContribution ? (
+          <>
+            <Text style={{ color: colors.textMuted, fontWeight: '600' }}>Category</Text>
+            <ChoiceChips
+              value={form.watch('category')}
+              onChange={(value) => form.setValue('category', value, { shouldValidate: true })}
+              options={categoryOptions.map((item) => ({ label: item, value: item }))}
+            />
+          </>
+        ) : null}
         <Text style={{ color: colors.textMuted, fontWeight: '600', marginTop: spacing.sm }}>Date</Text>
         <Button label={selectedDate} variant="secondary" onPress={() => setShowDate(true)} />
         {showDate ? (
@@ -167,7 +245,7 @@ export function TransactionFormScreen() {
           <Field label="Note (optional)" value={field.value} onChangeText={field.onChange} placeholder="Add a little context" multiline />
         )} />
       </Card>
-      <Card>
+      {!goalContribution ? <Card>
         <AppText variant="title">Who can see this?</AppText>
         <ChoiceChips
           value={visibility}
@@ -176,9 +254,14 @@ export function TransactionFormScreen() {
         />
         <AppText variant="muted">Paid by {data.user.firstName}. The existing API records transactions for the signed-in member.</AppText>
         {selectedKind === 'expense' ? <AppText variant="muted">Receipt uploads are not supported by the current API.</AppText> : null}
-      </Card>
+      </Card> : null}
       {message ? <Feedback message={message} /> : null}
-      <Button label={transaction ? 'Save changes' : 'Save transaction'} onPress={submit} loading={busy} />
+      <Button
+        label={transaction ? 'Save changes' : goalContribution ? 'Add contribution' : 'Save transaction'}
+        onPress={submit}
+        loading={busy}
+        disabled={goalContribution && !selectedGoal}
+      />
     </Screen>
   );
 }

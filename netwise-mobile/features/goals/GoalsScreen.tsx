@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { Text, View } from 'react-native';
@@ -23,8 +23,9 @@ const schema = z.object({
 });
 
 export function GoalsScreen() {
+  const params = useLocalSearchParams<{ create?: string }>();
   const { data, isPending, household, space } = useFinanceContext();
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(params.create === '1');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [scope, setScope] = useState<SpaceKind>(space);

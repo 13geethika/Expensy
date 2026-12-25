@@ -50,7 +50,8 @@ export function AppText({
   children,
   variant = 'body',
   style,
-}: PropsWithChildren<{ variant?: 'body' | 'muted' | 'label' | 'title' | 'heading' | 'money'; style?: StyleProp<TextStyle> }>) {
+  numberOfLines,
+}: PropsWithChildren<{ variant?: 'body' | 'muted' | 'label' | 'title' | 'heading' | 'money'; style?: StyleProp<TextStyle>; numberOfLines?: number }>) {
   const variantStyle = {
     body: styles.body,
     muted: styles.muted,
@@ -59,7 +60,7 @@ export function AppText({
     heading: styles.heading,
     money: styles.money,
   }[variant];
-  return <Text style={[variantStyle, style]}>{children}</Text>;
+  return <Text numberOfLines={numberOfLines} style={[variantStyle, style]}>{children}</Text>;
 }
 
 export function Button({

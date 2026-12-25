@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type { BootstrapPayload, Transaction } from '@/types/finance';
-import { getScopeTransactions, isValidIsoDate, sumGoalContributions, summarizeTransactions, sumMoney } from '@/utils/finance';
+import {
+  aggregateExpenseCategories,
+  aggregateTransactionCategories,
+  calculateSavingsRate,
+  filterTransactionsByPeriod,
+  getScopeTransactions,
+  isValidIsoDate,
+  shiftDashboardPeriod,
+  sumGoalContributions,
+  summarizeTransactions,
+  sumMoney,
+} from '@/utils/finance';
 
 const user = {
   id: 'user-a',
@@ -103,8 +114,65 @@ test('goal savings uses contribution records once and remains scope-isolated', (
   assert.equal(sumGoalContributions(bootstrap, household, 'household'), 40.25);
 });
 
+test('dashboard period filters include selected month or year boundaries', () => {
+  const transactions = [
+    { ...makeTransaction('november', 'expense', 10, 'personal'), occurredOn: '2026-11-30', monthKey: '2026-11' },
+    { ...makeTransaction('december-start', 'income', 20, 'personal'), occurredOn: '2026-12-01' },
+    { ...makeTransaction('december-end', 'expense', 30, 'personal'), occurredOn: '2026-12-31' },
+    { ...makeTransaction('next-year', 'expense', 40, 'personal'), occurredOn: '2027-01-01', monthKey: '2027-01' },
+  ];
+
+  assert.deepEqual(
+    filterTransactionsByPeriod(transactions, { type: 'month', value: '2026-12' }).map((item) => item.id),
+    ['december-start', 'december-end'],
+  );
+  assert.deepEqual(
+    filterTransactionsByPeriod(transactions, { type: 'year', value: '2026' }).map((item) => item.id),
+    ['november', 'december-start', 'december-end'],
+  );
+});
+
+test('dashboard period navigation handles month and year boundaries', () => {
+  assert.deepEqual(shiftDashboardPeriod({ type: 'month', value: '2026-01' }, -1), {
+    type: 'month',
+    value: '2025-12',
+  });
+  assert.deepEqual(shiftDashboardPeriod({ type: 'year', value: '2026' }, 1), {
+    type: 'year',
+    value: '2027',
+  });
+});
+
+test('category breakdown sorts actual expense totals and excludes non-expense transactions', () => {
+  const categories = aggregateExpenseCategories([
+    { ...makeTransaction('food-one', 'expense', 25.5, 'personal'), category: 'Food' },
+    { ...makeTransaction('travel', 'expense', 50, 'personal'), category: 'Travel' },
+    { ...makeTransaction('food-two', 'expense', 24.5, 'personal'), category: 'Food' },
+    { ...makeTransaction('salary', 'income', 900, 'personal'), category: 'Income' },
+    { ...makeTransaction('goal', 'goal_contribution', 100, 'personal'), category: 'Goals' },
+  ]);
+
+  assert.deepEqual(categories, [
+    { category: 'Food', amount: 50, percentage: 50 },
+    { category: 'Travel', amount: 50, percentage: 50 },
+  ]);
+  assert.deepEqual(
+    aggregateTransactionCategories([
+      { ...makeTransaction('salary', 'income', 900, 'personal'), category: 'Salary' },
+      { ...makeTransaction('rent', 'expense', 200, 'personal'), category: 'Rent' },
+    ], 'income'),
+    [{ category: 'Salary', amount: 900, percentage: 100 }],
+  );
+});
+
 test('decimal summation avoids binary floating-point accumulation errors', () => {
   assert.equal(sumMoney([0.1, 0.2, 0.3]), 0.6);
+});
+
+test('savings rate uses income less expenses and is undefined without income', () => {
+  assert.equal(calculateSavingsRate(4700, 318), 93.2);
+  assert.equal(calculateSavingsRate(0, 25), null);
+  assert.equal(calculateSavingsRate(100, 120), -20);
 });
 
 test('ISO date validation rejects impossible dates used in custom ranges and goals', () => {

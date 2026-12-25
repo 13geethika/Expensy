@@ -34,6 +34,16 @@ export function sumMoney(values: number[]): number {
   return values.reduce((total, value) => total.plus(value), new Decimal(0)).toDecimalPlaces(2).toNumber();
 }
 
+export function calculateSavingsRate(income: number, expenses: number): number | null {
+  if (income <= 0) return null;
+  return new Decimal(income)
+    .minus(expenses)
+    .div(income)
+    .times(100)
+    .toDecimalPlaces(1)
+    .toNumber();
+}
+
 export function getCurrency(
   data: BootstrapPayload,
   household: Household | null,
@@ -87,4 +97,64 @@ export function sumGoalContributions(
     return goal.scope === 'household' && Boolean(household && goal.householdId === household.id);
   });
   return sumMoney(visibleGoals.flatMap((goal) => goal.contributions.map((item) => item.amount)));
+}
+
+export type DashboardPeriod =
+  | { type: 'month'; value: string }
+  | { type: 'year'; value: string };
+
+export function dashboardPeriodBounds(period: DashboardPeriod): { start: string; end: string } {
+  if (period.type === 'month') {
+    const [year, month] = period.value.split('-').map(Number);
+    const nextMonth = new Date(year, month, 1);
+    return {
+      start: `${period.value}-01`,
+      end: toIsoDate(nextMonth),
+    };
+  }
+
+  const year = Number(period.value);
+  return { start: `${year}-01-01`, end: `${year + 1}-01-01` };
+}
+
+export function filterTransactionsByPeriod(
+  transactions: Transaction[],
+  period: DashboardPeriod,
+): Transaction[] {
+  const { start, end } = dashboardPeriodBounds(period);
+  return transactions.filter((item) => item.occurredOn >= start && item.occurredOn < end);
+}
+
+export function shiftDashboardPeriod(period: DashboardPeriod, amount: number): DashboardPeriod {
+  if (period.type === 'year') return { type: 'year', value: String(Number(period.value) + amount) };
+  const [year, month] = period.value.split('-').map(Number);
+  const shifted = new Date(year, month - 1 + amount, 1);
+  return { type: 'month', value: `${shifted.getFullYear()}-${String(shifted.getMonth() + 1).padStart(2, '0')}` };
+}
+
+export function aggregateTransactionCategories(
+  transactions: Transaction[],
+  kind: 'income' | 'expense',
+) {
+  const amounts = new Map<string, Decimal>();
+  for (const transaction of transactions) {
+    if (transaction.kind !== kind) continue;
+    amounts.set(
+      transaction.category,
+      (amounts.get(transaction.category) ?? new Decimal(0)).plus(transaction.amount),
+    );
+  }
+
+  const total = sumMoney([...amounts.values()].map((amount) => amount.toNumber()));
+  return [...amounts.entries()]
+    .map(([category, amount]) => ({
+      category,
+      amount: amount.toDecimalPlaces(2).toNumber(),
+      percentage: total > 0 ? amount.div(total).times(100).toDecimalPlaces(1).toNumber() : 0,
+    }))
+    .sort((left, right) => right.amount - left.amount || left.category.localeCompare(right.category));
+}
+
+export function aggregateExpenseCategories(transactions: Transaction[]) {
+  return aggregateTransactionCategories(transactions, 'expense');
 }
